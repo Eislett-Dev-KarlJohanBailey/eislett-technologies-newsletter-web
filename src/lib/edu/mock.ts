@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
   AuthSession,
+  EmailDelivery,
   EmailList,
   NewsletterCampaign,
 } from "./schemas";
@@ -15,10 +16,16 @@ type MockClaims = {
   exp: number;
 };
 
+type MockRecipient = {
+  email: string;
+  name?: string;
+};
+
 type MockStore = {
   lists: Map<string, EmailList>;
-  recipients: Map<string, Set<string>>;
+  recipients: Map<string, Map<string, MockRecipient>>;
   campaigns: Map<string, NewsletterCampaign>;
+  deliveries: Map<string, EmailDelivery>;
 };
 
 declare global {
@@ -57,7 +64,7 @@ function buildSession(claims: MockClaims): AuthSession {
     idleExpiresAt: expiresAt,
     riskLevel: "low",
     reauthenticationRequired: false,
-    permissions: ["newsletters:read", "newsletters:manage"],
+    permissions: ["newsletters:read", "newsletters:manage", "system:read"],
     profile: {
       userId: claims.userId,
       name: claims.name,
@@ -126,20 +133,19 @@ function seedStore(): MockStore {
   const lists = new Map<string, EmailList>();
   lists.set(listId, {
     id: listId,
-    name: "Product updates",
+    name: "Weekly readers",
     createdBy: "api:mock-admin",
-    recipientCount: 3,
+    recipientCount: 2,
     createdAt: earlier.toISOString(),
     updatedAt: earlier.toISOString(),
   });
 
-  const recipients = new Map<string, Set<string>>();
+  const recipients = new Map<string, Map<string, MockRecipient>>();
   recipients.set(
     listId,
-    new Set([
-      "alex@example.com",
-      "blair@example.com",
-      "casey@example.com",
+    new Map([
+      ["avery@example.com", { email: "avery@example.com", name: "Avery" }],
+      ["reader@example.com", { email: "reader@example.com" }],
     ]),
   );
 
@@ -147,19 +153,45 @@ function seedStore(): MockStore {
   campaigns.set(campaignId, {
     id: campaignId,
     listId,
-    notionPageId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    subject: "November product notes",
+    notionPageId: "4229cc6c5104802bbf9ce474da4fd9bd",
+    subject: "Hello {{name}}",
     status: "completed",
-    recipientCount: 3,
+    recipientCount: 2,
     sentCount: 2,
-    skippedCount: 1,
+    skippedCount: 0,
     failedCount: 0,
     createdBy: "api:mock-admin",
     createdAt: earlier.toISOString(),
     completedAt: earlier.toISOString(),
   });
 
-  return { lists, recipients, campaigns };
+  const deliveryId = "33333333-3333-4333-8333-333333333333";
+  const deliveryFailedId = "44444444-4444-4444-8444-444444444444";
+  const deliveries = new Map<string, EmailDelivery>();
+  deliveries.set(deliveryId, {
+    id: deliveryId,
+    configurationId: "transactional-smtp",
+    recipient: "avery@example.com",
+    purpose: "marketing",
+    unsubscribeTopic: "newsletter",
+    status: "sent",
+    failureCode: null,
+    createdAt: earlier.toISOString(),
+    sentAt: earlier.toISOString(),
+  });
+  deliveries.set(deliveryFailedId, {
+    id: deliveryFailedId,
+    configurationId: "transactional-smtp",
+    recipient: "reader@example.com",
+    purpose: "marketing",
+    unsubscribeTopic: "newsletter",
+    status: "failed",
+    failureCode: "smtp_rejected",
+    createdAt: earlier.toISOString(),
+    sentAt: null,
+  });
+
+  return { lists, recipients, campaigns, deliveries };
 }
 
 function getStore(): MockStore {
@@ -169,24 +201,38 @@ function getStore(): MockStore {
   return globalThis.__newsletterMockStore;
 }
 
-function normalizeEmails(input: {
+function normalizeRecipients(input: {
+  recipients?: { email: string; name?: string }[];
   emails?: string[];
   pastedEmails?: string;
-}): string[] {
-  const collected: string[] = [];
-  if (input.emails) collected.push(...input.emails);
-  if (input.pastedEmails) {
-    collected.push(
-      ...input.pastedEmails.split(/[\s,;]+/).filter(Boolean),
-    );
+}): MockRecipient[] {
+  const map = new Map<string, MockRecipient>();
+
+  for (const recipient of input.recipients ?? []) {
+    const email = recipient.email.trim().toLowerCase();
+    if (!email.includes("@") || email.length > 254) continue;
+    const name = recipient.name?.trim().slice(0, 120) || undefined;
+    const existing = map.get(email);
+    if (!existing || (!existing.name && name)) {
+      map.set(email, { email, ...(name ? { name } : {}) });
+    }
   }
-  const unique = new Set<string>();
-  for (const raw of collected) {
+
+  for (const raw of input.emails ?? []) {
     const email = raw.trim().toLowerCase();
-    if (!email || !email.includes("@") || email.length > 254) continue;
-    unique.add(email);
+    if (!email.includes("@") || email.length > 254) continue;
+    if (!map.has(email)) map.set(email, { email });
   }
-  return [...unique];
+
+  if (input.pastedEmails) {
+    for (const raw of input.pastedEmails.split(/[\s,;]+/).filter(Boolean)) {
+      const email = raw.trim().toLowerCase();
+      if (!email.includes("@") || email.length > 254) continue;
+      if (!map.has(email)) map.set(email, { email });
+    }
+  }
+
+  return [...map.values()];
 }
 
 export function mockListEmailLists(input: {
@@ -220,13 +266,14 @@ export function mockListEmailLists(input: {
 
 export function mockCreateEmailList(input: {
   name: string;
+  recipients?: { email: string; name?: string }[];
   emails?: string[];
   pastedEmails?: string;
   actor: string;
 }): EmailList {
   const store = getStore();
-  const emails = normalizeEmails(input);
-  if (emails.length === 0) {
+  const recipients = normalizeRecipients(input);
+  if (recipients.length === 0) {
     throw new Error("At least one email address is required.");
   }
   const now = new Date().toISOString();
@@ -234,17 +281,21 @@ export function mockCreateEmailList(input: {
     id: randomUUID(),
     name: input.name.trim(),
     createdBy: input.actor,
-    recipientCount: emails.length,
+    recipientCount: recipients.length,
     createdAt: now,
     updatedAt: now,
   };
   store.lists.set(list.id, list);
-  store.recipients.set(list.id, new Set(emails));
+  store.recipients.set(
+    list.id,
+    new Map(recipients.map((recipient) => [recipient.email, recipient])),
+  );
   return list;
 }
 
 export function mockAddRecipients(input: {
   listId: string;
+  recipients?: { email: string; name?: string }[];
   emails?: string[];
   pastedEmails?: string;
 }): { data: EmailList; added: number } | null {
@@ -252,12 +303,19 @@ export function mockAddRecipients(input: {
   const list = store.lists.get(input.listId);
   if (!list) return null;
 
-  const existing = store.recipients.get(input.listId) ?? new Set<string>();
-  const incoming = normalizeEmails(input);
+  const existing =
+    store.recipients.get(input.listId) ?? new Map<string, MockRecipient>();
+  const incoming = normalizeRecipients(input);
   let added = 0;
-  for (const email of incoming) {
-    if (existing.has(email)) continue;
-    existing.add(email);
+  for (const recipient of incoming) {
+    if (existing.has(recipient.email)) {
+      const current = existing.get(recipient.email)!;
+      if (!current.name && recipient.name) {
+        existing.set(recipient.email, recipient);
+      }
+      continue;
+    }
+    existing.set(recipient.email, recipient);
     added += 1;
   }
   store.recipients.set(input.listId, existing);
@@ -280,7 +338,7 @@ export function mockSendNewsletter(input: {
   const list = store.lists.get(input.listId);
   if (!list) return null;
 
-  const recipients = store.recipients.get(input.listId) ?? new Set();
+  const recipients = store.recipients.get(input.listId) ?? new Map();
   const recipientCount = recipients.size;
   const skippedCount = Math.min(1, recipientCount);
   const failedCount = 0;
@@ -291,7 +349,7 @@ export function mockSendNewsletter(input: {
     id: randomUUID(),
     listId: input.listId,
     notionPageId: input.notionPageId,
-    subject: input.subject?.trim() || "Mock newsletter",
+    subject: input.subject?.trim() || "Mock newsletter for {{name}}",
     status: "completed",
     recipientCount,
     sentCount,
@@ -336,4 +394,52 @@ export function mockListCampaigns(input: {
 
 export function mockGetCampaign(id: string): NewsletterCampaign | null {
   return getStore().campaigns.get(id) ?? null;
+}
+
+export function mockListEmailDeliveries(input: {
+  limit: number;
+  cursor?: string;
+  configurationId?: string;
+  recipient?: string;
+  purpose?: "transactional" | "marketing" | "alert";
+  status?: "reserved" | "sent" | "failed";
+}): {
+  data: EmailDelivery[];
+  nextCursor?: string;
+} {
+  const store = getStore();
+  let all = [...store.deliveries.values()].sort((a, b) =>
+    a.createdAt === b.createdAt
+      ? b.id.localeCompare(a.id)
+      : b.createdAt.localeCompare(a.createdAt),
+  );
+
+  if (input.configurationId) {
+    all = all.filter((row) => row.configurationId === input.configurationId);
+  }
+  if (input.recipient) {
+    all = all.filter(
+      (row) => row.recipient.toLowerCase() === input.recipient!.toLowerCase(),
+    );
+  }
+  if (input.purpose) {
+    all = all.filter((row) => row.purpose === input.purpose);
+  }
+  if (input.status) {
+    all = all.filter((row) => row.status === input.status);
+  }
+
+  let start = 0;
+  if (input.cursor) {
+    const idx = all.findIndex((row) => row.id === input.cursor);
+    start = idx >= 0 ? idx + 1 : 0;
+  }
+
+  const slice = all.slice(start, start + input.limit + 1);
+  const hasMore = slice.length > input.limit;
+  const data = slice.slice(0, input.limit);
+  return {
+    data,
+    ...(hasMore ? { nextCursor: data[data.length - 1]?.id } : {}),
+  };
 }

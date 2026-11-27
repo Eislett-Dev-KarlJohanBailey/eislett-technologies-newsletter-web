@@ -8,6 +8,7 @@ import {
   EduApiError,
   eduFetch,
   isAuthSession,
+  mockJson,
   noStore,
   parseJsonSafe,
   readErrorMessage,
@@ -40,13 +41,14 @@ export async function POST(request: Request) {
     if (isNewsletterMockEnabled()) {
       const session = createMockSession({ email });
       const { token, ...safeSession } = session;
-      const response = NextResponse.json({ session: safeSession });
+      const body = { session: safeSession };
+      const response = mockJson("/api/auth/login", "POST", body);
       response.cookies.set(
         SESSION_COOKIE,
         token!,
         sessionCookieOptions(mockSessionMaxAgeSeconds(session)),
       );
-      return noStore(response);
+      return response;
     }
 
     const upstream = await eduFetch("/auth/login", {

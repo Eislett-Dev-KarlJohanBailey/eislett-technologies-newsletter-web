@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { isNewsletterMockEnabled } from "@/lib/edu/config";
 import { mockGetCampaign } from "@/lib/edu/mock";
 import { proxyJson, requireSessionToken } from "@/lib/edu/proxy";
-import { noStore } from "@/lib/edu/server";
+import { mockJson, noStore } from "@/lib/edu/server";
 
 /** Assumed detail endpoint — typed and mocked now; real edu-service support comes later. */
 export async function GET(
@@ -29,7 +29,7 @@ export async function GET(
         ),
       );
     }
-    return noStore(NextResponse.json(campaign));
+    return mockJson(`/api/newsletters/${id}`, "GET", campaign);
   }
 
   return proxyJson({

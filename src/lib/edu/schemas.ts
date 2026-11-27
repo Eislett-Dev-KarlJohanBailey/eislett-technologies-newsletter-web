@@ -79,6 +79,26 @@ export const campaignPageSchema = z.object({
   links: pageLinksSchema,
 });
 
+export const emailDeliverySchema = z.object({
+  id: z.string().uuid(),
+  configurationId: z.string(),
+  recipient: z.string().email(),
+  purpose: z.enum(["transactional", "marketing", "alert"]),
+  unsubscribeTopic: z.string().nullable(),
+  status: z.enum(["reserved", "sent", "failed"]),
+  failureCode: z.string().nullable(),
+  createdAt: z.string(),
+  sentAt: z.string().nullable(),
+});
+
+export type EmailDelivery = z.infer<typeof emailDeliverySchema>;
+
+export const emailDeliveryPageSchema = z.object({
+  data: z.array(emailDeliverySchema),
+  pagination: paginationSchema,
+  links: pageLinksSchema,
+});
+
 export const addRecipientsResponseSchema = z.object({
   data: emailListSchema,
   added: z.number().int().nonnegative(),
@@ -93,4 +113,10 @@ export function hasNewsletterAccess(permissions: readonly string[]): boolean {
 
 export function canManageNewsletters(permissions: readonly string[]): boolean {
   return permissions.includes("newsletters:manage");
+}
+
+export function canReadEmailDeliveries(
+  permissions: readonly string[],
+): boolean {
+  return permissions.includes("system:read");
 }

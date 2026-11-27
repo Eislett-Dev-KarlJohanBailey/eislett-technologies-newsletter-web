@@ -6,6 +6,13 @@ import {
   SESSION_COOKIE,
   sessionCookieSecure,
 } from "./config";
+import {
+  eduApiDebugLog,
+  eduApiDebugPayload,
+  eduApiDebugResponseBody,
+  eduApiDebugUrl,
+  isEduApiDebugEnabled,
+} from "./debug";
 import { authSessionSchema, type AuthSession } from "./schemas";
 
 export class EduApiError extends Error {
@@ -24,17 +31,55 @@ export async function eduFetch(
   init: RequestInit & { token?: string | null } = {},
 ): Promise<Response> {
   const { token, headers: initHeaders, ...rest } = init;
-  const base = getEduApiBaseUrl();
+  const method = (rest.method ?? "GET").toUpperCase();
   const normalized = path.startsWith("/") ? path : `/${path}`;
+  const url = eduApiDebugUrl(normalized);
   const headers = eduApiHeaders(initHeaders, token);
+  const debug = isEduApiDebugEnabled();
+
+  if (debug) {
+    eduApiDebugLog("request", {
+      method,
+      endpoint: normalized,
+      url,
+      payload: eduApiDebugPayload(rest.body ?? null),
+      hasToken: Boolean(token),
+      baseUrl: getEduApiBaseUrl(),
+    });
+  }
 
   try {
-    return await fetch(`${base}${normalized}`, {
+    const response = await fetch(url, {
       ...rest,
       headers,
       cache: "no-store",
     });
+
+    if (debug) {
+      eduApiDebugLog("response", {
+        method,
+        endpoint: normalized,
+        url,
+        status: response.status,
+        ok: response.ok,
+        body: await eduApiDebugResponseBody(response),
+      });
+    }
+
+    return response;
   } catch (error) {
+    if (debug) {
+      eduApiDebugLog("error", {
+        method,
+        endpoint: normalized,
+        url,
+        payload: eduApiDebugPayload(rest.body ?? null),
+        error:
+          error instanceof Error
+            ? { name: error.name, message: error.message }
+            : error,
+      });
+    }
     throw new EduApiError(
       503,
       "unavailable",
@@ -108,6 +153,33 @@ export function jsonError(
 export function noStore<T extends NextResponse>(response: T): T {
   response.headers.set("cache-control", "no-store");
   return response;
+}
+
+/** Log a mock/BFF JSON result when `EDU_API_DEBUG` is enabled. */
+export function debugMockResult(input: {
+  method: string;
+  endpoint: string;
+  status: number;
+  body: unknown;
+}): void {
+  eduApiDebugLog("mock", {
+    method: input.method,
+    endpoint: input.endpoint,
+    status: input.status,
+    body: input.body,
+  });
+}
+
+/** Return mock JSON and optionally log it when `EDU_API_DEBUG` is on. */
+export function mockJson(
+  endpoint: string,
+  method: string,
+  body: unknown,
+  init?: { status?: number },
+): NextResponse {
+  const status = init?.status ?? 200;
+  debugMockResult({ method, endpoint, status, body });
+  return noStore(NextResponse.json(body, { status }));
 }
 
 export { SESSION_COOKIE };

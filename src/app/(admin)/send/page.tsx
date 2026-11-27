@@ -82,8 +82,12 @@ export default function SendPage() {
         Send newsletter
       </h2>
       <p className="mt-2 text-muted">
-        Dispatch a shared Notion page to every address on a saved list.
-        Unsubscribed recipients are skipped automatically.
+        Dispatch a shared Notion page to every address on a saved list. The API
+        personalizes{" "}
+        <code className="rounded bg-mist px-1.5 py-0.5 text-sm">
+          {"{{name}}"}
+        </code>
+        , embeds images, and attaches file/PDF blocks.
       </p>
 
       <form className="panel mt-8 space-y-5 p-6 md:p-7" onSubmit={onSubmit}>
@@ -115,6 +119,10 @@ export default function SendPage() {
             placeholder="32-character page id"
             required
           />
+          <span className="text-xs text-muted">
+            Page must be shared with the Notion integration behind{" "}
+            <code>EDU_NOTION_TOKEN</code>.
+          </span>
         </label>
 
         <label className="block space-y-2">
@@ -124,7 +132,7 @@ export default function SendPage() {
             value={subject}
             onChange={(event) => setSubject(event.target.value)}
             maxLength={200}
-            placeholder="Defaults to the Notion page title"
+            placeholder="Supports {{name}}; defaults to Notion title"
           />
         </label>
 

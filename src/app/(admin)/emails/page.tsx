@@ -8,14 +8,56 @@ import {
   listEmailListsRequest,
 } from "@/lib/api/client";
 import {
-  parseEmailsFromCsv,
-  parseEmailsFromPaste,
-} from "@/lib/csv/parse-emails";
+  parseRecipientsFromCsv,
+  parseRecipientsFromPaste,
+  type RecipientInput,
+} from "@/lib/csv/parse-recipients";
 import { formatDateTime } from "@/lib/format";
 import type { EmailList } from "@/lib/edu/schemas";
 import { useSession } from "@/lib/auth/session-context";
 
 type Mode = "create" | "append";
+
+type RecipientRow = {
+  key: string;
+  email: string;
+  name: string;
+};
+
+const EMAIL_RE =
+  /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
+
+function newRow(partial?: Partial<RecipientRow>): RecipientRow {
+  return {
+    key: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    email: partial?.email ?? "",
+    name: partial?.name ?? "",
+  };
+}
+
+function mergeRecipients(
+  current: RecipientRow[],
+  incoming: readonly RecipientInput[],
+): RecipientRow[] {
+  const map = new Map<string, RecipientRow>();
+  for (const row of current) {
+    const email = row.email.trim().toLowerCase();
+    if (!email) continue;
+    map.set(email, { ...row, email });
+  }
+  for (const recipient of incoming) {
+    const email = recipient.email.trim().toLowerCase();
+    if (!email) continue;
+    const existing = map.get(email);
+    map.set(email, {
+      key: existing?.key ?? newRow().key,
+      email,
+      name: recipient.name?.trim() || existing?.name || "",
+    });
+  }
+  const merged = [...map.values()];
+  return merged.length > 0 ? merged : [newRow()];
+}
 
 export default function EmailsPage() {
   const { canManage } = useSession();
@@ -28,13 +70,31 @@ export default function EmailsPage() {
   const [mode, setMode] = useState<Mode>("create");
   const [name, setName] = useState("");
   const [listId, setListId] = useState("");
-  const [recipientsText, setRecipientsText] = useState("");
+  const [rows, setRows] = useState<RecipientRow[]>([newRow()]);
   const [fileName, setFileName] = useState<string | null>(null);
+  const [showPaste, setShowPaste] = useState(false);
+  const [pasteText, setPasteText] = useState("");
+  const [importNotice, setImportNotice] = useState<string | null>(null);
 
-  const parsed = useMemo(
-    () => parseEmailsFromPaste(recipientsText),
-    [recipientsText],
-  );
+  const validRecipients = useMemo(() => {
+    const map = new Map<string, RecipientInput>();
+    for (const row of rows) {
+      const email = row.email.trim().toLowerCase();
+      if (!EMAIL_RE.test(email) || email.length > 254) continue;
+      const displayName = row.name.trim().slice(0, 120);
+      map.set(email, {
+        email,
+        ...(displayName ? { name: displayName } : {}),
+      });
+    }
+    return [...map.values()];
+  }, [rows]);
+
+  const namedCount = validRecipients.filter((row) => row.name).length;
+  const invalidRowCount = rows.filter((row) => {
+    const email = row.email.trim();
+    return email.length > 0 && !EMAIL_RE.test(email);
+  }).length;
 
   async function refreshLists() {
     setLoading(true);
@@ -57,27 +117,67 @@ export default function EmailsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  function applyImported(
+    incoming: readonly RecipientInput[],
+    sourceLabel: string,
+    invalidCount: number,
+  ) {
+    if (incoming.length === 0) {
+      setError(
+        invalidCount > 0
+          ? `No valid emails found in ${sourceLabel} (${invalidCount} invalid).`
+          : `No emails found in ${sourceLabel}.`,
+      );
+      return;
+    }
+    setRows((current) => mergeRecipients(current, incoming));
+    setImportNotice(
+      `Imported ${incoming.length} from ${sourceLabel}${
+        invalidCount ? ` · ${invalidCount} skipped` : ""
+      }.`,
+    );
+    setError(null);
+    setSuccess(null);
+  }
+
   async function onCsvChange(file: File | null) {
     if (!file) return;
     setFileName(file.name);
-    setError(null);
-    setSuccess(null);
     const text = await file.text();
-    const next = parseEmailsFromCsv(text);
-    setRecipientsText(next.emails.join("\n"));
-    if (next.emails.length === 0) {
-      setError(
-        next.invalidCount > 0
-          ? `No valid emails in ${file.name} (${next.invalidCount} invalid).`
-          : `No emails found in ${file.name}.`,
-      );
+    const next = parseRecipientsFromCsv(text);
+    applyImported(next.recipients, file.name, next.invalidCount);
+  }
+
+  function importPaste() {
+    const next = parseRecipientsFromPaste(pasteText);
+    applyImported(next.recipients, "paste", next.invalidCount);
+    if (next.recipients.length > 0) {
+      setPasteText("");
+      setShowPaste(false);
     }
   }
 
   function clearRecipients() {
-    setRecipientsText("");
+    setRows([newRow()]);
     setFileName(null);
+    setImportNotice(null);
+    setPasteText("");
     setError(null);
+  }
+
+  function updateRow(key: string, patch: Partial<RecipientRow>) {
+    setRows((current) =>
+      current.map((row) => (row.key === key ? { ...row, ...patch } : row)),
+    );
+    setSuccess(null);
+    setImportNotice(null);
+  }
+
+  function removeRow(key: string) {
+    setRows((current) => {
+      const next = current.filter((row) => row.key !== key);
+      return next.length > 0 ? next : [newRow()];
+    });
   }
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -86,9 +186,7 @@ export default function EmailsPage() {
       setError("This account cannot manage newsletter lists.");
       return;
     }
-
-    const emails = parsed.emails;
-    if (emails.length === 0) {
+    if (validRecipients.length === 0) {
       setError("Add at least one valid email address.");
       return;
     }
@@ -96,6 +194,7 @@ export default function EmailsPage() {
     setPending(true);
     setError(null);
     setSuccess(null);
+    setImportNotice(null);
     try {
       if (mode === "create") {
         if (!name.trim()) {
@@ -104,7 +203,7 @@ export default function EmailsPage() {
         }
         const created = await createEmailListRequest({
           name: name.trim(),
-          emails,
+          recipients: validRecipients,
         });
         setSuccess(
           `Created “${created.name}” with ${created.recipientCount} recipient${created.recipientCount === 1 ? "" : "s"}.`,
@@ -120,7 +219,7 @@ export default function EmailsPage() {
         }
         const result = await addRecipientsRequest({
           listId,
-          emails,
+          recipients: validRecipients,
         });
         setSuccess(
           `Added ${result.added} new recipient${result.added === 1 ? "" : "s"} to “${result.data.name}”.`,
@@ -137,17 +236,18 @@ export default function EmailsPage() {
     }
   }
 
-  const hasRecipientsText = recipientsText.trim().length > 0;
-
   return (
-    <div className="grid gap-10 lg:grid-cols-[1.1fr_0.9fr]">
+    <div className="grid gap-10 lg:grid-cols-[1.15fr_0.85fr]">
       <section>
         <h2 className="font-[family-name:var(--font-display)] text-3xl text-ink">
           Email lists
         </h2>
         <p className="mt-2 max-w-xl text-muted">
-          Upload a CSV or paste addresses to create a list, or append to an
-          existing one.
+          Build a recipient list with email + optional display name. Names fill{" "}
+          <code className="rounded bg-mist px-1.5 py-0.5 text-sm">
+            {"{{name}}"}
+          </code>{" "}
+          in Notion newsletters.
         </p>
 
         <form className="panel mt-8 space-y-5 p-6 md:p-7" onSubmit={onSubmit}>
@@ -175,7 +275,7 @@ export default function EmailsPage() {
                 className="field"
                 value={name}
                 onChange={(event) => setName(event.target.value)}
-                placeholder="Product updates"
+                placeholder="Weekly readers"
                 required
               />
             </label>
@@ -200,65 +300,154 @@ export default function EmailsPage() {
             </label>
           )}
 
-          <div className="space-y-2">
-            <div className="flex items-end justify-between gap-3">
-              <label className="block flex-1 space-y-2">
-                <span className="text-sm font-medium">Recipients</span>
-                <input
-                  className="field file:mr-3 file:rounded-full file:border-0 file:bg-mist file:px-3 file:py-1.5 file:text-sm file:font-semibold"
-                  type="file"
-                  accept=".csv,text/csv"
-                  onChange={(event) => {
-                    void onCsvChange(event.target.files?.[0] ?? null);
-                    event.target.value = "";
-                  }}
-                />
-              </label>
-              {hasRecipientsText ? (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-medium">Recipients</h3>
+                <p className="mt-1 text-xs text-muted">
+                  Email is required. Name is optional for personalization.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <label className="btn btn-secondary min-h-10 cursor-pointer px-4 text-sm">
+                  Upload CSV
+                  <input
+                    className="sr-only"
+                    type="file"
+                    accept=".csv,text/csv"
+                    onChange={(event) => {
+                      void onCsvChange(event.target.files?.[0] ?? null);
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
                 <button
                   type="button"
-                  className="btn btn-ghost min-h-10 px-3 text-sm"
-                  onClick={clearRecipients}
+                  className="btn btn-secondary min-h-10 px-4 text-sm"
+                  onClick={() => setShowPaste((open) => !open)}
                 >
-                  Clear
+                  {showPaste ? "Hide paste" : "Paste list"}
                 </button>
-              ) : null}
+                {validRecipients.length > 0 ||
+                rows.some((row) => row.email || row.name) ? (
+                  <button
+                    type="button"
+                    className="btn btn-ghost min-h-10 px-3 text-sm"
+                    onClick={clearRecipients}
+                  >
+                    Clear
+                  </button>
+                ) : null}
+              </div>
             </div>
-            <p className="text-xs text-muted">
-              {fileName
-                ? `Loaded from ${fileName}. Edit the list below before saving.`
-                : "CSV with an email column, or paste addresses below."}
-            </p>
-            <textarea
-              className="field min-h-40 resize-y"
-              value={recipientsText}
-              onChange={(event) => {
-                setRecipientsText(event.target.value);
-                setSuccess(null);
-                setError(null);
-              }}
-              placeholder={"one@example.com\ntwo@example.com"}
-              aria-label="Recipient emails"
-            />
-            {hasRecipientsText ? (
+
+            {fileName ? (
+              <p className="text-xs text-muted">Loaded from {fileName}</p>
+            ) : null}
+
+            {showPaste ? (
+              <div className="space-y-3 rounded-[14px] border border-line bg-white/70 p-4">
+                <p className="text-sm text-muted">
+                  Paste one person per line. We’ll sort email vs name for you,
+                  then put them into the table.
+                </p>
+                <textarea
+                  className="field min-h-28 resize-y font-mono text-sm"
+                  value={pasteText}
+                  onChange={(event) => setPasteText(event.target.value)}
+                  placeholder={
+                    "avery@example.com, Avery\nreader@example.com\nBlair Chen <blair@example.com>"
+                  }
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary min-h-10 text-sm"
+                  onClick={importPaste}
+                  disabled={!pasteText.trim()}
+                >
+                  Import into table
+                </button>
+              </div>
+            ) : null}
+
+            <div className="overflow-hidden rounded-[14px] border border-line bg-white">
+              <div className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_auto] gap-2 border-b border-line bg-[color-mix(in_oklab,var(--mist)_45%,white)] px-3 py-2 text-xs font-semibold tracking-wide text-muted uppercase">
+                <span>Email</span>
+                <span>Name</span>
+                <span className="w-10" />
+              </div>
+              <div className="divide-y divide-[color-mix(in_oklab,var(--ink)_8%,transparent)]">
+                {rows.map((row, index) => {
+                  const email = row.email.trim();
+                  const invalid = email.length > 0 && !EMAIL_RE.test(email);
+                  return (
+                    <div
+                      key={row.key}
+                      className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_auto] items-center gap-2 px-3 py-2"
+                    >
+                      <input
+                        className={`field min-h-11 ${invalid ? "border-danger" : ""}`}
+                        type="email"
+                        value={row.email}
+                        placeholder="person@example.com"
+                        aria-label={`Recipient email ${index + 1}`}
+                        onChange={(event) =>
+                          updateRow(row.key, { email: event.target.value })
+                        }
+                      />
+                      <input
+                        className="field min-h-11"
+                        value={row.name}
+                        placeholder="Optional name"
+                        aria-label={`Recipient name ${index + 1}`}
+                        onChange={(event) =>
+                          updateRow(row.key, { name: event.target.value })
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-ghost min-h-11 w-10 px-0 text-lg text-muted"
+                        aria-label={`Remove recipient ${index + 1}`}
+                        onClick={() => removeRow(row.key)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                className="btn btn-secondary min-h-10 text-sm"
+                onClick={() => setRows((current) => [...current, newRow()])}
+              >
+                Add person
+              </button>
               <p className="text-sm text-muted">
                 <span className="font-medium text-teal-deep">
-                  {parsed.emails.length} valid
+                  {validRecipients.length} ready
                 </span>
-                {parsed.invalidCount > 0
-                  ? ` · ${parsed.invalidCount} invalid skipped`
+                {namedCount > 0 ? ` · ${namedCount} named` : null}
+                {invalidRowCount > 0
+                  ? ` · ${invalidRowCount} invalid email${invalidRowCount === 1 ? "" : "s"}`
                   : null}
               </p>
-            ) : null}
+            </div>
           </div>
 
+          {importNotice ? (
+            <p className="text-sm text-teal-deep">{importNotice}</p>
+          ) : null}
           {error ? <p className="text-sm text-danger">{error}</p> : null}
           {success ? <p className="text-sm text-teal-deep">{success}</p> : null}
 
           <button
             className="btn btn-primary"
             type="submit"
-            disabled={pending || !canManage || parsed.emails.length === 0}
+            disabled={pending || !canManage || validRecipients.length === 0}
           >
             {pending
               ? "Saving…"
@@ -283,7 +472,7 @@ export default function EmailsPage() {
             <p className="text-sm text-muted">Loading lists…</p>
           ) : lists.length === 0 ? (
             <p className="panel p-5 text-sm text-muted">
-              No lists yet. Create one with a CSV or pasted addresses.
+              No lists yet. Create one with recipients below.
             </p>
           ) : (
             lists.map((list) => (

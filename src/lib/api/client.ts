@@ -3,9 +3,11 @@ import {
   addRecipientsResponseSchema,
   campaignPageSchema,
   campaignSchema,
+  emailDeliveryPageSchema,
   emailListPageSchema,
   emailListSchema,
   type AuthSession,
+  type EmailDelivery,
   type EmailList,
   type NewsletterCampaign,
 } from "@/lib/edu/schemas";
@@ -122,6 +124,7 @@ export async function listEmailListsRequest(input?: {
 
 export async function createEmailListRequest(input: {
   name: string;
+  recipients?: { email: string; name?: string }[];
   emails?: string[];
   pastedEmails?: string;
 }): Promise<EmailList> {
@@ -140,6 +143,7 @@ export async function createEmailListRequest(input: {
 
 export async function addRecipientsRequest(input: {
   listId: string;
+  recipients?: { email: string; name?: string }[];
   emails?: string[];
   pastedEmails?: string;
 }): Promise<{ data: EmailList; added: number }> {
@@ -148,6 +152,7 @@ export async function addRecipientsRequest(input: {
     {
       method: "POST",
       body: JSON.stringify({
+        recipients: input.recipients,
         emails: input.emails,
         pastedEmails: input.pastedEmails,
       }),
@@ -214,5 +219,44 @@ export async function getCampaignRequest(
       throw new ApiClientError(500, "invalid_shape", "Unexpected campaign response.");
     }
     return parsed.data;
+  });
+}
+
+export async function listEmailDeliveriesRequest(input?: {
+  limit?: number;
+  cursor?: string;
+  configurationId?: string;
+  recipient?: string;
+  purpose?: "transactional" | "marketing" | "alert";
+  status?: "reserved" | "sent" | "failed";
+}): Promise<{
+  data: EmailDelivery[];
+  nextCursor?: string;
+}> {
+  const query = new URLSearchParams();
+  if (input?.limit) query.set("limit", String(input.limit));
+  if (input?.cursor) query.set("cursor", input.cursor);
+  if (input?.configurationId) {
+    query.set("configurationId", input.configurationId);
+  }
+  if (input?.recipient) query.set("recipient", input.recipient);
+  if (input?.purpose) query.set("purpose", input.purpose);
+  if (input?.status) query.set("status", input.status);
+  const suffix = query.toString() ? `?${query}` : "";
+  return requestJson(`/api/email-deliveries${suffix}`, undefined, (body) => {
+    const parsed = emailDeliveryPageSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new ApiClientError(
+        500,
+        "invalid_shape",
+        "Unexpected email deliveries response.",
+      );
+    }
+    return {
+      data: parsed.data.data,
+      ...(parsed.data.pagination.nextCursor
+        ? { nextCursor: parsed.data.pagination.nextCursor }
+        : {}),
+    };
   });
 }

@@ -6,7 +6,9 @@ import {
   parseMockToken,
 } from "@/lib/edu/mock";
 import { parseLimit, proxyJson, requireSessionToken } from "@/lib/edu/proxy";
-import { noStore } from "@/lib/edu/server";
+import { mockJson, noStore } from "@/lib/edu/server";
+
+type RecipientBody = { email: string; name?: string };
 
 export async function GET(request: Request) {
   const auth = await requireSessionToken();
@@ -18,23 +20,21 @@ export async function GET(request: Request) {
 
   if (isNewsletterMockEnabled()) {
     const page = mockListEmailLists({ limit, cursor });
-    return noStore(
-      NextResponse.json({
-        data: page.data,
-        pagination: {
-          limit,
-          ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-        },
-        links: {
-          self: url.pathname + url.search,
-          ...(page.nextCursor
-            ? {
-                next: `${url.pathname}?limit=${limit}&cursor=${encodeURIComponent(page.nextCursor)}`,
-              }
-            : {}),
-        },
-      }),
-    );
+    return mockJson("/api/email-lists", "GET", {
+      data: page.data,
+      pagination: {
+        limit,
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+      },
+      links: {
+        self: url.pathname + url.search,
+        ...(page.nextCursor
+          ? {
+              next: `${url.pathname}?limit=${limit}&cursor=${encodeURIComponent(page.nextCursor)}`,
+            }
+          : {}),
+      },
+    });
   }
 
   const query = new URLSearchParams({ limit: String(limit) });
@@ -52,6 +52,7 @@ export async function POST(request: Request) {
 
   const body = (await request.json()) as {
     name?: string;
+    recipients?: RecipientBody[];
     emails?: string[];
     pastedEmails?: string;
   };
@@ -64,13 +65,17 @@ export async function POST(request: Request) {
       ),
     );
   }
-  if (!body.emails?.length && !body.pastedEmails?.trim()) {
+  if (
+    !body.recipients?.length &&
+    !body.emails?.length &&
+    !body.pastedEmails?.trim()
+  ) {
     return noStore(
       NextResponse.json(
         {
           error: {
             code: "validation",
-            message: "Provide emails or pastedEmails.",
+            message: "Provide recipients, emails, or pastedEmails.",
           },
         },
         { status: 400 },
@@ -83,11 +88,12 @@ export async function POST(request: Request) {
     try {
       const list = mockCreateEmailList({
         name,
+        recipients: body.recipients,
         emails: body.emails,
         pastedEmails: body.pastedEmails,
         actor: `api:${session?.profile.userId ?? "mock-admin"}`,
       });
-      return noStore(NextResponse.json(list, { status: 201 }));
+      return mockJson("/api/email-lists", "POST", list, { status: 201 });
     } catch (error) {
       return noStore(
         NextResponse.json(
@@ -112,6 +118,7 @@ export async function POST(request: Request) {
     token: auth.token,
     body: {
       name,
+      ...(body.recipients ? { recipients: body.recipients } : {}),
       ...(body.emails ? { emails: body.emails } : {}),
       ...(body.pastedEmails ? { pastedEmails: body.pastedEmails } : {}),
     },

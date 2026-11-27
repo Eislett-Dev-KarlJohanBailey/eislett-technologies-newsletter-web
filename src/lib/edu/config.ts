@@ -19,6 +19,8 @@ export function eduApiHeaders(
   const headers = new Headers(extra);
   headers.set("accept", "application/json");
   headers.set("x-client-platform", "browser");
+  headers.set("ngrok-skip-browser-warning", "1");
+  headers.set("skip_zrok_interstitial", "1");
   if (token) {
     headers.set("authorization", `Bearer ${token}`);
   }

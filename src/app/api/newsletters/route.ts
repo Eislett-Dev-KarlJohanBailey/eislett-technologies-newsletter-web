@@ -6,7 +6,7 @@ import {
   parseMockToken,
 } from "@/lib/edu/mock";
 import { parseLimit, proxyJson, requireSessionToken } from "@/lib/edu/proxy";
-import { noStore } from "@/lib/edu/server";
+import { mockJson, noStore } from "@/lib/edu/server";
 
 /** Assumed history endpoint — typed and mocked now; real edu-service support comes later. */
 export async function GET(request: Request) {
@@ -19,23 +19,21 @@ export async function GET(request: Request) {
 
   if (isNewsletterMockEnabled()) {
     const page = mockListCampaigns({ limit, cursor });
-    return noStore(
-      NextResponse.json({
-        data: page.data,
-        pagination: {
-          limit,
-          ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-        },
-        links: {
-          self: url.pathname + url.search,
-          ...(page.nextCursor
-            ? {
-                next: `${url.pathname}?limit=${limit}&cursor=${encodeURIComponent(page.nextCursor)}`,
-              }
-            : {}),
-        },
-      }),
-    );
+    return mockJson("/api/newsletters", "GET", {
+      data: page.data,
+      pagination: {
+        limit,
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+      },
+      links: {
+        self: url.pathname + url.search,
+        ...(page.nextCursor
+          ? {
+              next: `${url.pathname}?limit=${limit}&cursor=${encodeURIComponent(page.nextCursor)}`,
+            }
+          : {}),
+      },
+    });
   }
 
   const query = new URLSearchParams({ limit: String(limit) });
@@ -92,7 +90,7 @@ export async function POST(request: Request) {
         ),
       );
     }
-    return noStore(NextResponse.json(campaign, { status: 201 }));
+    return mockJson("/api/newsletters", "POST", campaign, { status: 201 });
   }
 
   return proxyJson({

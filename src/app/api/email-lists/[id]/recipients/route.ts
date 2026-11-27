@@ -2,7 +2,9 @@ import { NextResponse } from "next/server";
 import { isNewsletterMockEnabled } from "@/lib/edu/config";
 import { mockAddRecipients } from "@/lib/edu/mock";
 import { proxyJson, requireSessionToken } from "@/lib/edu/proxy";
-import { noStore } from "@/lib/edu/server";
+import { mockJson, noStore } from "@/lib/edu/server";
+
+type RecipientBody = { email: string; name?: string };
 
 export async function POST(
   request: Request,
@@ -13,17 +15,22 @@ export async function POST(
 
   const { id } = await context.params;
   const body = (await request.json()) as {
+    recipients?: RecipientBody[];
     emails?: string[];
     pastedEmails?: string;
   };
 
-  if (!body.emails?.length && !body.pastedEmails?.trim()) {
+  if (
+    !body.recipients?.length &&
+    !body.emails?.length &&
+    !body.pastedEmails?.trim()
+  ) {
     return noStore(
       NextResponse.json(
         {
           error: {
             code: "validation",
-            message: "Provide emails or pastedEmails.",
+            message: "Provide recipients, emails, or pastedEmails.",
           },
         },
         { status: 400 },
@@ -34,6 +41,7 @@ export async function POST(
   if (isNewsletterMockEnabled()) {
     const result = mockAddRecipients({
       listId: id,
+      recipients: body.recipients,
       emails: body.emails,
       pastedEmails: body.pastedEmails,
     });
@@ -50,7 +58,7 @@ export async function POST(
         ),
       );
     }
-    return noStore(NextResponse.json(result));
+    return mockJson(`/api/email-lists/${id}/recipients`, "POST", result);
   }
 
   return proxyJson({
@@ -58,6 +66,7 @@ export async function POST(
     method: "POST",
     token: auth.token,
     body: {
+      ...(body.recipients ? { recipients: body.recipients } : {}),
       ...(body.emails ? { emails: body.emails } : {}),
       ...(body.pastedEmails ? { pastedEmails: body.pastedEmails } : {}),
     },

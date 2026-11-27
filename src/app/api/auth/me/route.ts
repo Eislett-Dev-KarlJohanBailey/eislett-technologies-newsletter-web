@@ -5,6 +5,7 @@ import {
   EduApiError,
   eduFetch,
   isAuthSession,
+  mockJson,
   noStore,
   parseJsonSafe,
   readErrorMessage,
@@ -33,7 +34,7 @@ export async function GET() {
       );
     }
     const { token: _token, ...safeSession } = session;
-    return noStore(NextResponse.json({ session: safeSession }));
+    return mockJson("/api/auth/me", "GET", { session: safeSession });
   }
 
   try {
